@@ -7,7 +7,7 @@ import { uploadVideoToS3 } from "../s3";
 import { BadRequestError, NotFoundError, UserForbiddenError } from "./errors";
 
 import { type ApiConfig } from "../config";
-import type { BunRequest } from "bun";
+import { file, type BunRequest } from "bun";
 
 export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
   const MAX_UPLOAD_SIZE = 1 << 30;
@@ -43,7 +43,9 @@ export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
   const tempFilePath = path.join("/tmp", `${videoId}.mp4`);
   await Bun.write(tempFilePath, file);
 
-  let key = `${videoId}.mp4`;
+  const videoAspectRatio = await getVideoAspectRatio(tempFilePath);
+
+  let key = `${videoAspectRatio}/${videoId}.mp4`;
   await uploadVideoToS3(cfg, key, tempFilePath, "video/mp4");
 
   const videoURL = `https://${cfg.s3Bucket}.s3.${cfg.s3Region}.amazonaws.com/${key}`;
@@ -53,4 +55,33 @@ export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
   await Promise.all([rm(tempFilePath, { force: true })]);
 
   return respondWithJSON(200, video);
+}
+
+async function getVideoAspectRatio(filePath: string) {
+  const proc = Bun.spawn(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", filePath], { stdout: "pipe", stderr: "pipe" });
+
+  const stdoutText = await new Response(proc.stdout).text();
+  const stderrText = await new Response(proc.stderr).text();
+
+  const code = await proc.exited;
+  if (code !== 0) {
+    throw new Error(`command failed: ${stderrText}`);
+  }
+
+  const procResp = JSON.parse(stdoutText);
+
+  const width = procResp.streams[0].width;
+  const height = procResp.streams[0].height;
+  return classify(width, height);
+}
+
+function classify(width: number, height: number) {
+  const portraitTarget = 9 / 16;
+  const landscapeTarget = 16 / 9;
+  const ratio = width / height;
+  const tolerance = 0.05;
+
+  if (Math.abs(ratio - portraitTarget) < tolerance) return "portrait";
+  if (Math.abs(ratio - landscapeTarget) < tolerance) return "landscape";
+  return "other";
 }
