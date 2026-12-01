@@ -42,17 +42,19 @@ export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
 
   const tempFilePath = path.join("/tmp", `${videoId}.mp4`);
   await Bun.write(tempFilePath, file);
+  const processedFilePath = await processVideoForFastStart(tempFilePath);
 
-  const videoAspectRatio = await getVideoAspectRatio(tempFilePath);
+  const videoAspectRatio = await getVideoAspectRatio(processedFilePath);
 
   let key = `${videoAspectRatio}/${videoId}.mp4`;
-  await uploadVideoToS3(cfg, key, tempFilePath, "video/mp4");
+  await uploadVideoToS3(cfg, key, processedFilePath, "video/mp4");
 
   const videoURL = `https://${cfg.s3Bucket}.s3.${cfg.s3Region}.amazonaws.com/${key}`;
   video.videoURL = videoURL;
   updateVideo(cfg.db, video);
 
   await Promise.all([rm(tempFilePath, { force: true })]);
+  await Promise.all([rm(processedFilePath, { force: true })]);
 
   return respondWithJSON(200, video);
 }
@@ -73,6 +75,20 @@ async function getVideoAspectRatio(filePath: string) {
   const width = procResp.streams[0].width;
   const height = procResp.streams[0].height;
   return classify(width, height);
+}
+
+async function processVideoForFastStart(inputFilePath: string) {
+  const processedFilePath = `${inputFilePath}.processed`;
+  const proc = Bun.spawn(["ffmpeg", "-i", inputFilePath, "-movflags", "faststart", "-map_metadata", "0", "-codec", "copy", "-f", "mp4", processedFilePath], { stderr: "pipe" });
+
+  const stderrText = await new Response(proc.stderr).text();
+
+  const code = await proc.exited;
+  if (code !== 0) {
+    throw new Error(`command failed: ${stderrText}`);
+  }
+
+  return processedFilePath;
 }
 
 function classify(width: number, height: number) {
