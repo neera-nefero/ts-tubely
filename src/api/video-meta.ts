@@ -1,9 +1,10 @@
 import { type ApiConfig } from "../config";
 import { getBearerToken, validateJWT } from "../auth";
-import { createVideo, deleteVideo, getVideo, getVideos } from "../db/videos";
+import { createVideo, deleteVideo, getVideo, getVideos, type Video } from "../db/videos";
 import { respondWithJSON } from "./json";
-import { BadRequestError, NotFoundError, UserForbiddenError } from "./errors";
+import { BadRequestError, NotFoundError, UserForbiddenError, UserNotAuthenticatedError } from "./errors";
 import type { BunRequest } from "bun";
+import { dbVideoToSignedVideo } from "./videos";
 
 export async function handlerVideoMetaCreate(cfg: ApiConfig, req: Request) {
   const token = getBearerToken(req.headers);
@@ -50,11 +51,19 @@ export async function handlerVideoGet(cfg: ApiConfig, req: BunRequest) {
     throw new BadRequestError("Invalid video ID");
   }
 
+  const token = getBearerToken(req.headers);
+
   const video = getVideo(cfg.db, videoId);
   if (!video) {
     throw new NotFoundError("Couldn't find video");
   }
+  try {
+    validateJWT(token, cfg.jwtSecret);
+  } catch (err) {
+    throw new UserNotAuthenticatedError("Not authorized to get this video");
+  }
 
+  dbVideoToSignedVideo(cfg, video);
   return respondWithJSON(200, video);
 }
 
@@ -63,5 +72,10 @@ export async function handlerVideosRetrieve(cfg: ApiConfig, req: Request) {
   const userID = validateJWT(token, cfg.jwtSecret);
 
   const videos = getVideos(cfg.db, userID);
-  return respondWithJSON(200, videos);
+  const convertedVideos: Video[] = [];
+  for (const video of videos) {
+    dbVideoToSignedVideo(cfg, video);
+    convertedVideos.push(video);
+  }
+  return respondWithJSON(200, convertedVideos);
 }

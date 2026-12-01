@@ -1,13 +1,13 @@
 import { rm } from "fs/promises";
 import path from "path";
 import { getBearerToken, validateJWT } from "../auth";
-import { getVideo, updateVideo } from "../db/videos";
+import { getVideo, updateVideo, type Video } from "../db/videos";
 import { respondWithJSON } from "./json";
 import { uploadVideoToS3 } from "../s3";
 import { BadRequestError, NotFoundError, UserForbiddenError } from "./errors";
 
 import { type ApiConfig } from "../config";
-import { file, type BunRequest } from "bun";
+import { file, S3Client, type BunRequest } from "bun";
 
 export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
   const MAX_UPLOAD_SIZE = 1 << 30;
@@ -49,9 +49,10 @@ export async function handlerUploadVideo(cfg: ApiConfig, req: BunRequest) {
   let key = `${videoAspectRatio}/${videoId}.mp4`;
   await uploadVideoToS3(cfg, key, processedFilePath, "video/mp4");
 
-  const videoURL = `https://${cfg.s3Bucket}.s3.${cfg.s3Region}.amazonaws.com/${key}`;
+  const videoURL = `${key}`;
   video.videoURL = videoURL;
   updateVideo(cfg.db, video);
+  dbVideoToSignedVideo(cfg, video);
 
   await Promise.all([rm(tempFilePath, { force: true })]);
   await Promise.all([rm(processedFilePath, { force: true })]);
@@ -100,4 +101,17 @@ function classify(width: number, height: number) {
   if (Math.abs(ratio - portraitTarget) < tolerance) return "portrait";
   if (Math.abs(ratio - landscapeTarget) < tolerance) return "landscape";
   return "other";
+}
+
+function generatePresignedURL(cfg: ApiConfig, key: string, expireTime: number) {
+  return cfg.s3Client.presign(key, { expiresIn: expireTime });
+}
+
+export function dbVideoToSignedVideo(cfg: ApiConfig, video: Video) {
+  if (!video.videoURL) {
+    throw new Error("Video URL missing");
+  }
+  const videoUrl = video.videoURL;
+  video.videoURL = generatePresignedURL(cfg, videoUrl, 300);
+  return video;
 }
